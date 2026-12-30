@@ -62,7 +62,7 @@
     <ol>
       <li>Zapni měřák a zapni na něm Bluetooth (tlačítko s ikonou Bluetooth, na displeji se objeví symbol).</li>
       <li>Měřák <b>nepáruj</b> ve Windows ani nemá být připojený k mobilu (MeasureOn vypnout).</li>
-      <li>Klikni na <b>Připojit měřák</b> a v okně vyber zařízení s názvem GLM.</li>
+      <li>Klikni na <b>Připojit měřák</b> a v okně vyber zařízení s názvem <b>GLM…</b> nebo <b>Bosch GLM…</b></li>
       <li>Změř 5–10 různých vzdáleností tlačítkem na měřáku. Ke každé napiš do tabulky, co ukázal displej.</li>
       <li>Klikni na <b>Uložit výsledek</b> a pošli soubor zpátky.</li>
     </ol>
@@ -113,8 +113,12 @@
 
 <script>
 // Bosch GLM BLE protocol as documented by the community (github.com/ketan/bosch-glm50c-rangefinder).
-const SERVICE_UUID = '02a6c0d0-0451-4000-b000-fb3210111989';
-const CHAR_UUID    = '02a6c0d1-0451-4000-b000-fb3210111989';
+// Two hardware variants are known; both send the same data, only the identifiers differ.
+const VARIANTS = [
+  { name: 'A (GLM 50-27 C, novější GLM 50 C)', service: '02a6c0d0-0451-4000-b000-fb3210111989', char: '02a6c0d1-0451-4000-b000-fb3210111989' },
+  { name: 'B (Bosch GLM50C x…)', service: '00005301-0000-0041-5253-534f46540000', char: '00004301-0000-0041-5253-534f46540000' },
+];
+const SERVICES = VARIANTS.map(v => v.service);
 const ENABLE_CMD   = new Uint8Array([0xC0, 0x55, 0x02, 0x01, 0x00, 0x1A]);
 const MEAS_PREFIX  = [0xC0, 0x55, 0x10, 0x06];
 
@@ -128,7 +132,7 @@ function parseMeasurement(bytes) {
 }
 
 const $ = id => document.getElementById(id);
-const state = { device: null, char: null, rows: [], log: [] };
+const state = { device: null, char: null, variant: null, rows: [], log: [] };
 
 function hex(bytes) { return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(' '); }
 function now() { return new Date().toLocaleTimeString('cs-CZ'); }
@@ -235,13 +239,14 @@ async function connect() {
     }
     const all = $('all').checked;
     const opts = all
-      ? { acceptAllDevices: true, optionalServices: [SERVICE_UUID] }
-      : { filters: [{ namePrefix: 'GLM' }, { services: [SERVICE_UUID] }], optionalServices: [SERVICE_UUID] };
+      ? { acceptAllDevices: true, optionalServices: SERVICES }
+      : { filters: [{ namePrefix: 'GLM' }, { namePrefix: 'Bosch' }, ...SERVICES.map(s => ({ services: [s] }))], optionalServices: SERVICES };
     step = 'výběr zařízení' + (all ? ' (všechna zařízení)' : ' (filtr GLM)');
     log('Krok: ' + step);
     setStatus('Vyber měřák v okně prohlížeče…', 'muted');
     const device = await navigator.bluetooth.requestDevice(opts);
     state.device = device;
+    state.variant = null;
     log(`Vybráno zařízení: ${device.name || '(bez názvu)'} id=${device.id || '-'}`);
     if (device.addEventListener) device.addEventListener('gattserverdisconnected', () => {
       log('Měřák se odpojil.');
@@ -257,10 +262,12 @@ async function connect() {
 
     step = 'hledání služby Bosch';
     log('Krok: ' + step);
-    let service;
-    try { service = await server.getPrimaryService(SERVICE_UUID); }
-    catch (e) {
-      log('Služba Bosch nenalezena: ' + errText(e));
+    let service, variant;
+    for (const v of VARIANTS) {
+      try { service = await server.getPrimaryService(v.service); variant = v; break; }
+      catch (e) { log(`Služba verze ${v.name} nenalezena: ` + errText(e)); }
+    }
+    if (!service) {
       try {
         const list = await server.getPrimaryServices();
         log('Dostupné služby: ' + (list.map(s => s.uuid).join(', ') || '(žádné)'));
@@ -270,9 +277,12 @@ async function connect() {
       return;
     }
 
+    log(`Nalezena verze ${variant.name}`);
+    state.variant = variant.name;
+
     step = 'charakteristika';
     log('Krok: ' + step);
-    const ch = await service.getCharacteristic(CHAR_UUID);
+    const ch = await service.getCharacteristic(variant.char);
     state.char = ch;
     const p = ch.properties || {};
     log(`Charakteristika: notify=${p.notify} indicate=${p.indicate} write=${p.write} writeWithoutResponse=${p.writeWithoutResponse}`);
@@ -317,6 +327,7 @@ function save() {
   lines.push('Test Bosch GLM – výsledek');
   lines.push('Datum: ' + new Date().toLocaleString('cs-CZ'));
   lines.push('Zařízení: ' + (state.device?.name || '-'));
+  lines.push('Verze měřáku: ' + (state.variant || '-'));
   lines.push('Prohlížeč: ' + navigator.userAgent);
   lines.push('');
   lines.push('#;čas;přijato_m;displej_m;rozdíl_mm;surová_data');
